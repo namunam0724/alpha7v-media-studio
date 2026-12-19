@@ -33,15 +33,11 @@ class ImportResult:
 
 
 def detect_sony_media_roots(base_dir: Path) -> list[Path]:
-    """Detects Sony SD/CFexpress card media folders (DCIM, PRIVATE/M4ROOT/CLIP) or returns base_dir."""
-    roots: list[Path] = []
-    dcim = base_dir / "DCIM"
-    clip = base_dir / "PRIVATE" / "M4ROOT" / "CLIP"
-    if dcim.is_dir():
-        roots.append(dcim)
-    if clip.is_dir():
-        roots.append(clip)
-    return roots if roots else [base_dir]
+    """Finds all media roots in base_dir (DCIM, M4ROOT/CLIP, AVCHD, XDROOT, MP_ROOT, etc.)."""
+    # Always include base_dir so videos outside PRIVATE/M4ROOT/CLIP are never missed
+    # when DCIM also exists.
+    roots: list[Path] = [base_dir]
+    return roots
 
 
 def scan_source_folder(
@@ -52,9 +48,16 @@ def scan_source_folder(
     """Scans source_dir (auto-detecting Sony card structure) and returns ScannedFile list."""
     search_roots = detect_sony_media_roots(source_dir)
     candidate_paths: list[Path] = []
+    skip_dirs = {"THMBNL", "AVF_INFO", "SONY", "MISC", "SUB", "$RECYCLE.BIN", "System Volume Information"}
+    seen: set[Path] = set()
     for root in search_roots:
         for p in root.rglob("*"):
-            if p.is_file() and is_supported_media(p) and not p.name.startswith("._"):
+            if not p.is_file() or p.name.startswith("._"):
+                continue
+            if any(part.upper() in skip_dirs for part in p.relative_to(root).parts[:-1]):
+                continue
+            if is_supported_media(p) and p not in seen:
+                seen.add(p)
                 candidate_paths.append(p)
 
     candidate_paths.sort()

@@ -41,17 +41,22 @@ class TestAlpha7VCore(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            # Also place a video outside PRIVATE/M4ROOT/CLIP next to DCIM
+            extra_vid = card / "PRIVATE" / "AVCHD" / "BDMV" / "STREAM"
+            extra_vid.mkdir(parents=True)
+            (extra_vid / "00001.MTS").write_bytes(b"\x00" * 128)
+
             roots = detect_sony_media_roots(card)
-            self.assertEqual(len(roots), 2)
+            self.assertEqual(roots, [card])
 
             db = CatalogDatabase(tmp_path / "catalog.db")
             thumb_dir = tmp_path / "thumbs"
             scanned = scan_source_folder(card, db)
-            self.assertEqual(len(scanned), 2)
+            self.assertEqual(len(scanned), 3)
 
             dest = tmp_path / "dest"
             res = import_files(scanned, dest, db, folder_pattern="YYYY/YYYY-MM-DD", thumb_dir=thumb_dir)
-            self.assertEqual(res.imported_count, 2)
+            self.assertEqual(res.imported_count, 3)
             self.assertEqual(res.error_count, 0)
             self.assertTrue((dest / "2026" / "2026-12-14" / "DSC00001.JPG").exists())
             self.assertTrue((dest / "2026" / "2026-12-14" / "C0001.MP4").exists())
@@ -67,7 +72,7 @@ class TestAlpha7VCore(unittest.TestCase):
             db.update_rating(items[0]["id"], 5)
             db.update_flag(items[0]["id"], 1)
             stats = db.get_stats()
-            self.assertEqual(stats["total"], 2)
+            self.assertEqual(stats["total"], 3)
             self.assertEqual(stats["picks"], 1)
 
 

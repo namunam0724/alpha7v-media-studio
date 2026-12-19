@@ -17,7 +17,7 @@ if not defined PYTHON_CMD (
 if not defined PYTHON_CMD (
     echo [ERROR] Python 3 not found.
     echo Install Python 3.11+ from https://www.python.org/downloads/windows/
-    echo (Check 'Add python.exe to PATH' during install)
+    echo Check 'Add python.exe to PATH' during install
     echo Or use GitHub Actions: .github\workflows\build-windows.yml
     pause
     exit /b 1
