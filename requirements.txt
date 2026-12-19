@@ -1,0 +1,6 @@
+PySide6>=6.6.0
+Pillow>=10.0.0
+opencv-python-headless>=4.9.0
+# 以下は任意（HEIF / RAWのフル現像が必要な場合）
+pillow-heif>=0.16.0
+rawpy>=0.19.0
