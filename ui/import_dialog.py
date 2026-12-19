@@ -2,8 +2,30 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from pathlib import Path
+
+SETTINGS_PATH = Path.home() / ".alpha7v_manager" / "settings.json"
+
+
+def _load_import_settings() -> dict:
+    try:
+        if SETTINGS_PATH.exists():
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_import_settings(data: dict) -> None:
+    try:
+        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 from typing import Optional
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -200,17 +222,59 @@ class ImportDialog(QDialog):
         btn_row.addWidget(self.import_btn)
         layout.addLayout(btn_row)
 
+        self._load_settings(default_dest)
+        self.src_edit.editingFinished.connect(self._save_settings)
+        self.dst_edit.editingFinished.connect(self._save_settings)
+        self.pattern_combo.currentIndexChanged.connect(self._save_settings)
+        self.mode_combo.currentIndexChanged.connect(self._save_settings)
+        self.skip_dup_chk.stateChanged.connect(self._save_settings)
+
+    def _load_settings(self, default_dest: Optional[Path]) -> None:
+        cfg = _load_import_settings()
+        if cfg.get("source_dir"):
+            self.src_edit.setText(str(cfg["source_dir"]))
+        if cfg.get("dest_dir"):
+            self.dst_edit.setText(str(cfg["dest_dir"]))
+        elif default_dest:
+            self.dst_edit.setText(str(default_dest))
+        if cfg.get("folder_pattern"):
+            idx = self.pattern_combo.findData(cfg["folder_pattern"])
+            if idx >= 0:
+                self.pattern_combo.setCurrentIndex(idx)
+        if cfg.get("mode"):
+            idx = self.mode_combo.findData(cfg["mode"])
+            if idx >= 0:
+                self.mode_combo.setCurrentIndex(idx)
+        if "skip_duplicates" in cfg:
+            self.skip_dup_chk.setChecked(bool(cfg["skip_duplicates"]))
+
+    def _save_settings(self) -> None:
+        _save_import_settings(
+            {
+                "source_dir": self.src_edit.text().strip(),
+                "dest_dir": self.dst_edit.text().strip(),
+                "folder_pattern": self.pattern_combo.currentData(),
+                "mode": self.mode_combo.currentData(),
+                "skip_duplicates": self.skip_dup_chk.isChecked(),
+            }
+        )
+
     def _browse_source(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "取り込み元フォルダ / SDカードを選択")
+        start_dir = self.src_edit.text().strip()
+        folder = QFileDialog.getExistingDirectory(self, "取り込み元フォルダ / SDカードを選択", start_dir)
         if folder:
             self.src_edit.setText(folder)
+            self._save_settings()
 
     def _browse_dest(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "保存先ルートフォルダを選択")
+        start_dir = self.dst_edit.text().strip()
+        folder = QFileDialog.getExistingDirectory(self, "保存先ルートフォルダを選択", start_dir)
         if folder:
             self.dst_edit.setText(folder)
+            self._save_settings()
 
     def _start_scan(self) -> None:
+        self._save_settings()
         src = Path(self.src_edit.text().strip())
         if not src.exists() or not src.is_dir():
             QMessageBox.warning(self, "エラー", "有効な取り込み元フォルダを選択してください。")
@@ -282,6 +346,7 @@ class ImportDialog(QDialog):
         self.import_btn.setEnabled(True)
 
     def _start_import(self) -> None:
+        self._save_settings()
         dest = Path(self.dst_edit.text().strip())
         mode = self.mode_combo.currentData()
         if mode != "register_in_place":
