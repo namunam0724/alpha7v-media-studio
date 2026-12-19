@@ -147,6 +147,7 @@ class CatalogDatabase:
     def query_media(
         self,
         date_prefix: Optional[str] = None,
+        folder_prefix: Optional[str] = None,
         media_type: Optional[str] = None,
         min_rating: int = 0,
         flag_filter: Optional[int] = None,
@@ -170,6 +171,10 @@ class CatalogDatabase:
         if date_prefix:
             clauses.append("shoot_date LIKE ?")
             params.append(f"{date_prefix}%")
+        if folder_prefix:
+            norm = str(folder_prefix).rstrip("/\\")
+            clauses.append("(file_path LIKE ? OR file_path LIKE ?)")
+            params.extend([f"{norm}/%", f"{norm}\\%"])
         if media_type and media_type in ("photo", "video"):
             clauses.append("media_type = ?")
             params.append(media_type)
@@ -213,6 +218,43 @@ class CatalogDatabase:
                 """
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def get_folder_tree(self) -> list[dict[str, Any]]:
+        """Returns unique parent folder paths with counts ordered alphabetically."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT file_path FROM media_items").fetchall()
+        counts: dict[str, int] = {}
+        for r in rows:
+            parent = str(Path(r["file_path"]).parent)
+            counts[parent] = counts.get(parent, 0) + 1
+        return [
+            {"folder_path": k, "total_count": counts[k]}
+            for k in sorted(counts.keys())
+        ]
+
+    def relink_moved_item(
+        self, file_hash: str, file_size: int, new_path: str, new_name: str, new_thumb: str
+    ) -> bool:
+        """If an identical file exists with a missing old path, update its path and keep metadata."""
+        if not file_hash:
+            return False
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, file_path FROM media_items WHERE file_hash = ? AND file_size = ?",
+                (file_hash, file_size),
+            ).fetchall()
+            for r in rows:
+                old_p = r["file_path"]
+                if old_p == new_path:
+                    return True
+                if not os.path.exists(old_p):
+                    conn.execute(
+                        "UPDATE media_items SET file_path = ?, file_name = ?, thumb_path = ? WHERE id = ?",
+                        (new_path, new_name, new_thumb, r["id"]),
+                    )
+                    conn.commit()
+                    return True
+        return False
 
     def get_stats(self) -> dict[str, int]:
         """Returns global catalog statistics."""

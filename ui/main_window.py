@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -35,7 +36,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.database import CatalogDatabase
-from core.media_utils import load_preview_image
+from core.importer import scan_source_folder
+from core.media_utils import generate_thumbnail, load_preview_image
 from ui.import_dialog import ImportDialog
 from ui.widgets import COLOR_LABEL_MAP, MediaCard
 
@@ -71,6 +73,7 @@ class MainWindow(QMainWindow):
 
         # Active filters
         self.filter_date_prefix: Optional[str] = None
+        self.filter_folder_prefix: Optional[str] = None
         self.filter_media_type: Optional[str] = None
         self.filter_min_rating: int = 0
         self.filter_flag: Optional[int] = None
@@ -133,6 +136,11 @@ class MainWindow(QMainWindow):
         self.import_btn.setObjectName("ImportBtn")
         self.import_btn.clicked.connect(self._open_import_dialog)
         toolbar.addWidget(self.import_btn)
+
+        self.open_folder_view_btn = QPushButton("📁 フォルダを表示")
+        self.open_folder_view_btn.setToolTip("指定したフォルダ内の写真・動画をその場で表示（移動後の再リンクにも対応）")
+        self.open_folder_view_btn.clicked.connect(self._browse_and_show_folder)
+        toolbar.addWidget(self.open_folder_view_btn)
 
         self.grid_mode_btn = QPushButton("グリッド (G)")
         self.grid_mode_btn.clicked.connect(lambda: self._set_view_mode(0))
@@ -446,12 +454,27 @@ class MainWindow(QMainWindow):
         for yn in year_nodes.values():
             yn.setExpanded(True)
 
+        # PC Folders currently indexed
+        folder_root = QTreeWidgetItem(["PCフォルダ"])
+        folder_root.setData(0, Qt.ItemDataRole.UserRole, ("all", None))
+        self.nav_tree.addTopLevelItem(folder_root)
+        for fr in self.db.get_folder_tree():
+            fpath = fr["folder_path"]
+            cnt = fr["total_count"]
+            label = f"{Path(fpath).name or fpath} ({cnt})"
+            fn = QTreeWidgetItem([label])
+            fn.setToolTip(0, fpath)
+            fn.setData(0, Qt.ItemDataRole.UserRole, ("folder", fpath))
+            folder_root.addChild(fn)
+        folder_root.setExpanded(True)
+
     def _on_nav_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
         data = item.data(0, Qt.ItemDataRole.UserRole)
         if not data:
             return
         kind, val = data
         self.filter_date_prefix = None
+        self.filter_folder_prefix = None
         if kind == "all":
             self.flag_combo.setCurrentIndex(0)
             self.rating_combo.setCurrentIndex(0)
@@ -465,6 +488,8 @@ class MainWindow(QMainWindow):
                 self.rating_combo.setCurrentIndex(idx)
         elif kind == "date":
             self.filter_date_prefix = val
+        elif kind == "folder":
+            self.filter_folder_prefix = val
         self._refresh_grid()
 
     def _on_filter_changed(self) -> None:
@@ -482,6 +507,7 @@ class MainWindow(QMainWindow):
     def _refresh_grid(self) -> None:
         self.current_items = self.db.query_media(
             date_prefix=self.filter_date_prefix,
+            folder_prefix=self.filter_folder_prefix,
             media_type=self.filter_media_type,
             min_rating=self.filter_min_rating,
             flag_filter=self.filter_flag,
@@ -706,6 +732,40 @@ class MainWindow(QMainWindow):
         self.refresh_all()
         if sel and sel in self.cards:
             self._on_card_clicked(sel)
+
+    def _browse_and_show_folder(self) -> None:
+        start_dir = self.filter_folder_prefix or ""
+        folder = QFileDialog.getExistingDirectory(self, "表示するフォルダを選択", start_dir)
+        if not folder:
+            return
+        folder_path = Path(folder)
+        scanned = scan_source_folder(folder_path, self.db)
+        added = 0
+        relinked = 0
+        for sf in scanned:
+            final_path = str(sf.source_path)
+            thumb_path = generate_thumbnail(sf.source_path)
+            if self.db.relink_moved_item(
+                sf.file_hash, sf.meta["file_size"], final_path, sf.source_path.name, thumb_path
+            ):
+                relinked += 1
+                continue
+            item_record = dict(sf.meta)
+            item_record["file_path"] = final_path
+            item_record["file_name"] = sf.source_path.name
+            item_record["file_hash"] = sf.file_hash
+            item_record["thumb_path"] = thumb_path
+            self.db.add_media_item(item_record)
+            added += 1
+
+        self.filter_date_prefix = None
+        self.filter_folder_prefix = str(folder_path)
+        self.refresh_all()
+        QMessageBox.information(
+            self,
+            "フォルダを表示",
+            f"選択フォルダを読み込みました。\n\n・新規登録: {added} 件\n・移動後の再リンク: {relinked} 件\n（評価・フラグ・タグは引き継がれます）",
+        )
 
     def _open_import_dialog(self) -> None:
         dlg = ImportDialog(self.db, parent=self)
