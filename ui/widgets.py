@@ -27,7 +27,7 @@ COLOR_LABEL_MAP = {
 
 
 class MediaCard(QFrame):
-    """Lightroom-style thumbnail card for Grid View."""
+    """Thumbnail card widget for Grid View."""
 
     clicked = Signal(int)
     double_clicked = Signal(int)

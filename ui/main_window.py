@@ -109,7 +109,7 @@ def _open_in_file_manager(file_path: Path) -> None:
 
 
 class MainWindow(QMainWindow):
-    """3-pane Lightroom-inspired media organizer for Sony Alpha 7V."""
+    """3-pane media organizer for Sony Alpha 7V."""
 
     def __init__(self, db: Optional[CatalogDatabase] = None) -> None:
         super().__init__()
