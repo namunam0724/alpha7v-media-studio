@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -40,6 +41,53 @@ from core.importer import scan_source_folder
 from core.media_utils import generate_thumbnail, load_preview_image
 from ui.import_dialog import ImportDialog
 from ui.widgets import COLOR_LABEL_MAP, MediaCard
+
+
+
+PAGE_SIZE = 120
+
+
+class FolderLoadWorker(QThread):
+    progress = Signal(int, int, str)
+    finished_load = Signal(int, int, int)
+
+    def __init__(self, folder_path: Path, db: CatalogDatabase) -> None:
+        super().__init__()
+        self.folder_path = folder_path
+        self.db = db
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        scanned = scan_source_folder(
+            self.folder_path,
+            self.db,
+            progress_cb=lambda i, t, n: self.progress.emit(i, t, f"スキャン中: {n}"),
+        )
+        added = 0
+        relinked = 0
+        total = len(scanned)
+        for idx, sf in enumerate(scanned, start=1):
+            if self._cancelled:
+                break
+            self.progress.emit(idx, total, f"登録中 ({idx}/{total}): {sf.source_path.name}")
+            final_path = str(sf.source_path)
+            thumb_path = generate_thumbnail(sf.source_path)
+            if self.db.relink_moved_item(
+                sf.file_hash, sf.meta["file_size"], final_path, sf.source_path.name, thumb_path
+            ):
+                relinked += 1
+                continue
+            item_record = dict(sf.meta)
+            item_record["file_path"] = final_path
+            item_record["file_name"] = sf.source_path.name
+            item_record["file_hash"] = sf.file_hash
+            item_record["thumb_path"] = thumb_path
+            self.db.add_media_item(item_record)
+            added += 1
+        self.finished_load.emit(added, relinked, total)
 
 
 def _pil_to_qpixmap(pil_img) -> QPixmap:
@@ -70,6 +118,7 @@ class MainWindow(QMainWindow):
         self.cards: dict[int, MediaCard] = {}
         self.selected_id: Optional[int] = None
         self.thumb_size: int = 190
+        self.current_page: int = 0
 
         # Active filters
         self.filter_date_prefix: Optional[str] = None
@@ -233,7 +282,29 @@ class MainWindow(QMainWindow):
         self.grid_layout.setContentsMargins(12, 12, 12, 12)
         self.grid_layout.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.scroll_area.setWidget(self.grid_container)
-        self.center_stack.addWidget(self.scroll_area)
+
+        grid_page_widget = QWidget()
+        grid_page_lay = QVBoxLayout(grid_page_widget)
+        grid_page_lay.setContentsMargins(0, 0, 0, 0)
+        grid_page_lay.setSpacing(4)
+        grid_page_lay.addWidget(self.scroll_area, 1)
+
+        pager_bar = QHBoxLayout()
+        pager_bar.setContentsMargins(10, 2, 10, 4)
+        self.prev_page_btn = QPushButton("◀ 前のページ")
+        self.prev_page_btn.clicked.connect(lambda: self._change_page(-1))
+        self.page_info_lbl = QLabel("1 / 1")
+        self.page_info_lbl.setStyleSheet("color: #a1a1aa; font-size: 11px;")
+        self.next_page_btn = QPushButton("次のページ ▶")
+        self.next_page_btn.clicked.connect(lambda: self._change_page(1))
+        pager_bar.addStretch()
+        pager_bar.addWidget(self.prev_page_btn)
+        pager_bar.addWidget(self.page_info_lbl)
+        pager_bar.addWidget(self.next_page_btn)
+        pager_bar.addStretch()
+        grid_page_lay.addLayout(pager_bar)
+
+        self.center_stack.addWidget(grid_page_widget)
 
         # Page 1: Loupe View
         loupe_page = QWidget()
@@ -504,6 +575,14 @@ class MainWindow(QMainWindow):
         self.thumb_size = value
         self._populate_grid_widgets()
 
+    def _change_page(self, delta: int) -> None:
+        total_pages = max(1, (len(self.current_items) + PAGE_SIZE - 1) // PAGE_SIZE)
+        new_page = max(0, min(total_pages - 1, self.current_page + delta))
+        if new_page != self.current_page:
+            self.current_page = new_page
+            self._populate_grid_widgets()
+            self.scroll_area.verticalScrollBar().setValue(0)
+
     def _refresh_grid(self) -> None:
         self.current_items = self.db.query_media(
             date_prefix=self.filter_date_prefix,
@@ -514,6 +593,9 @@ class MainWindow(QMainWindow):
             search_text=self.filter_search,
             sort_by=self.sort_by,
         )
+        total_pages = max(1, (len(self.current_items) + PAGE_SIZE - 1) // PAGE_SIZE)
+        if self.current_page >= total_pages:
+            self.current_page = 0
         self._populate_grid_widgets()
 
     def _populate_grid_widgets(self) -> None:
@@ -533,10 +615,21 @@ class MainWindow(QMainWindow):
             self._update_inspector(None)
             return
 
+        total_items = len(self.current_items)
+        total_pages = max(1, (total_items + PAGE_SIZE - 1) // PAGE_SIZE)
+        self.current_page = max(0, min(total_pages - 1, self.current_page))
+        start = self.current_page * PAGE_SIZE
+        end = min(total_items, start + PAGE_SIZE)
+        page_items = self.current_items[start:end]
+
+        self.page_info_lbl.setText(f"{self.current_page + 1} / {total_pages} ページ (全 {total_items} 件)")
+        self.prev_page_btn.setEnabled(self.current_page > 0)
+        self.next_page_btn.setEnabled(self.current_page < total_pages - 1)
+
         avail_width = max(400, self.scroll_area.viewport().width() - 32)
         cols = max(1, avail_width // (self.thumb_size + 32))
 
-        for idx, item in enumerate(self.current_items):
+        for idx, item in enumerate(page_items):
             card = MediaCard(item, thumb_size=self.thumb_size)
             card.clicked.connect(self._on_card_clicked)
             card.double_clicked.connect(self._on_card_double_clicked)
@@ -739,33 +832,37 @@ class MainWindow(QMainWindow):
         if not folder:
             return
         folder_path = Path(folder)
-        scanned = scan_source_folder(folder_path, self.db)
-        added = 0
-        relinked = 0
-        for sf in scanned:
-            final_path = str(sf.source_path)
-            thumb_path = generate_thumbnail(sf.source_path)
-            if self.db.relink_moved_item(
-                sf.file_hash, sf.meta["file_size"], final_path, sf.source_path.name, thumb_path
-            ):
-                relinked += 1
-                continue
-            item_record = dict(sf.meta)
-            item_record["file_path"] = final_path
-            item_record["file_name"] = sf.source_path.name
-            item_record["file_hash"] = sf.file_hash
-            item_record["thumb_path"] = thumb_path
-            self.db.add_media_item(item_record)
-            added += 1
 
-        self.filter_date_prefix = None
-        self.filter_folder_prefix = str(folder_path)
-        self.refresh_all()
-        QMessageBox.information(
-            self,
-            "フォルダを表示",
-            f"選択フォルダを読み込みました。\n\n・新規登録: {added} 件\n・移動後の再リンク: {relinked} 件\n（評価・フラグ・タグは引き継がれます）",
-        )
+        dlg = QProgressDialog("フォルダをスキャン中...", "キャンセル", 0, 0, self)
+        dlg.setWindowTitle("フォルダ読み込み中")
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.show()
+
+        self._folder_worker = FolderLoadWorker(folder_path, self.db)
+
+        def on_prog(cur: int, tot: int, msg: str) -> None:
+            if tot > 0:
+                dlg.setMaximum(tot)
+                dlg.setValue(cur)
+            dlg.setLabelText(msg)
+
+        def on_done(added: int, relinked: int, total: int) -> None:
+            dlg.close()
+            self.filter_date_prefix = None
+            self.filter_folder_prefix = str(folder_path)
+            self.current_page = 0
+            self.refresh_all()
+            QMessageBox.information(
+                self,
+                "フォルダを表示",
+                f"選択フォルダを読み込みました（検出 {total} 件）。\n\n・新規登録: {added} 件\n・移動後の再リンク: {relinked} 件\n（評価・フラグ・タグは引き継がれます）",
+            )
+
+        dlg.canceled.connect(self._folder_worker.cancel)
+        self._folder_worker.progress.connect(on_prog)
+        self._folder_worker.finished_load.connect(on_done)
+        self._folder_worker.start()
 
     def _open_import_dialog(self) -> None:
         dlg = ImportDialog(self.db, parent=self)

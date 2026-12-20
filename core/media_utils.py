@@ -108,7 +108,8 @@ def _format_focal_length(val: Any) -> str:
 def extract_embedded_jpeg_from_arw(arw_path: Path) -> Optional[bytes]:
     """Extracts the largest embedded JPEG preview from a Sony .ARW file without external RAW libs."""
     try:
-        data = arw_path.read_bytes()
+        with open(arw_path, "rb") as f:
+            data = f.read(15_000_000)
     except OSError:
         return None
 
