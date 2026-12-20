@@ -1,4 +1,4 @@
-"""Main application window for Alpha 7V Media Manager (Lightroom / PlayMemories Home style)."""
+"""Main application window for Alpha 7V Media Manager."""
 
 from __future__ import annotations
 
